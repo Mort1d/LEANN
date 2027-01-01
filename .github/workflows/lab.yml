@@ -1,0 +1,48 @@
+name: lab
+on:
+  push:
+    branches: ["lab/**"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  PYTHONUTF8: "1"
+  HF_HUB_DISABLE_PROGRESS_BARS: "1"
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        code: [fix, main]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 3
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - if: matrix.code == 'main'
+        run: git checkout HEAD~2 -- packages && rm -f packages/leann-core/src/leann/faiss_io.py && git status --short
+      - run: pip install -q "leann-core==0.3.9" "leann-backend-hnsw==0.3.9" "leann-backend-ivf==0.3.9" pytest pytest-timeout --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: put the Python files of this tree over the wheels
+        run: |
+          python - <<'PY'
+          import importlib.util, pathlib, shutil
+          for name, src in (("leann", "packages/leann-core/src/leann"), ("leann_backend_hnsw", "packages/leann-backend-hnsw/leann_backend_hnsw"), ("leann_backend_ivf", "packages/leann-backend-ivf/leann_backend_ivf")):
+              dst = pathlib.Path(importlib.util.find_spec(name).submodule_search_locations[0]); n = 0
+              for f in pathlib.Path(src).rglob("*.py"):
+                  t = dst / f.relative_to(src); t.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(f, t); n += 1
+              print(name, n, "files ->", dst)
+          PY
+      - name: new test
+        run: python -m pytest tests/test_non_ascii_index_path.py -q 2>&1 | tail -30
+      - name: whole suite
+        if: always()
+        run: |
+          python -m pytest tests -q --timeout 300 -m "not openai and not integration" -p no:cacheprovider 2>&1 | grep -E "^(FAILED|ERROR)|passed|failed" | sed -E 's/ - .*//' | sort > suite.txt || true
+          tail -60 suite.txt
